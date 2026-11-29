@@ -62,6 +62,7 @@ func CheckPgEnvsAreSet() error {
 	}
 
 	if pgPassFile != "" {
+		//nolint:gosec // we are just checking if the file exists, not reading it
 		if _, err := os.Stat(filepath.Clean(pgPassFile)); os.IsNotExist(err) {
 			return fmt.Errorf("[FATAL] PGPASSFILE does not exist: %s", pgPassFile)
 		}

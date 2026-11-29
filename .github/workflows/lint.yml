@@ -44,5 +44,5 @@ jobs:
         if: runner.os == 'Linux'
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.11.4
+          version: v2.15.0
           skip-cache: true

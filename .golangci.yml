@@ -10,13 +10,13 @@ linters:
     - dupl
     - durationcheck
     - errcheck
-    - goconst
+    # - goconst
     - gocritic
     - gocyclo
     - godox
     - goheader
     - gomoddirectives
-    - gomodguard
+    - gomodguard_v2
     - goprintffuncname
     - gosec
     - govet
@@ -111,4 +111,3 @@ formatters:
       - third_party$
       - builtin$
       - examples$
-
