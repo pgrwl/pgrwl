@@ -3,255 +3,150 @@ package backupsv
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
+	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/pgrwl/pgrwl/config"
-	st "github.com/pgrwl/pgrwl/internal/opt/shared/storecrypt"
-
-	"github.com/robfig/cron/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-type fakeBackupRunner struct {
-	runCalls        int
-	startAsyncCalls int
-	lastSource      string
-	runErr          error
-	startAsyncErr   error
-	state           BackupRunState
-}
-
-var _ BackupRunner = (*fakeBackupRunner)(nil)
-
-func (r *fakeBackupRunner) RunBackupSync(_ context.Context, source string) error {
-	r.runCalls++
-	r.lastSource = source
-	return r.runErr
-}
-
-func (r *fakeBackupRunner) RunBackupAsync(_ context.Context, source string) (*BackupRunState, error) {
-	r.startAsyncCalls++
-	r.lastSource = source
-	if r.startAsyncErr != nil {
-		return nil, r.startAsyncErr
-	}
-	state := r.state
-	if state.Status == "" {
-		state = BackupRunState{Running: true, Status: BackupRunRunning, Source: source}
-	}
-	return &state, nil
-}
-
-func newSupervisorForTest(state BackupState, runner BackupRunner) *baseBackupSupervisor {
-	return &baseBackupSupervisor{
-		l: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		opts: &BackupSupervisorOpts{
-			Cfg: &config.Config{Backup: config.BackupConfig{Cron: "* * * * *"}},
-		},
-		state:  state,
-		runner: runner,
-		cron:   cron.New(),
-	}
-}
-
-func TestBaseBackupSupervisorTriggerDefaultsSourceToManual(t *testing.T) {
-	state := NewBackupState()
-	runner := &fakeBackupRunner{}
-	s := newSupervisorForTest(state, runner)
-
-	err := s.TriggerBackupSync(context.Background(), "")
-
+// newTestSupervisor wires a supervisor over real local storage; createBackup
+// replaces the PostgreSQL basebackup.
+func newTestSupervisor(t *testing.T, createBackup func(ctx context.Context, dir string) error) (*supervisor, *retentionEnv) {
+	t.Helper()
+	e := newRetentionEnv(t)
+	sv, err := NewBaseBackupSupervisor(e.opts)
 	require.NoError(t, err)
-	assert.Equal(t, 1, runner.runCalls)
-	assert.Equal(t, "manual", runner.lastSource)
+	s, ok := sv.(*supervisor)
+	require.True(t, ok)
+	s.createBackup = createBackup
+	return s, e
 }
 
-func TestBaseBackupSupervisorTriggerPassesExplicitSource(t *testing.T) {
-	runner := &fakeBackupRunner{}
-	s := newSupervisorForTest(NewBackupState(), runner)
-
-	err := s.TriggerBackupSync(context.Background(), "cron")
-
-	require.NoError(t, err)
-	assert.Equal(t, "cron", runner.lastSource)
-}
-
-func TestBaseBackupSupervisorTriggerPropagatesRunnerError(t *testing.T) {
-	runner := &fakeBackupRunner{runErr: errors.New("run failed")}
-	s := newSupervisorForTest(NewBackupState(), runner)
-
-	err := s.TriggerBackupSync(context.Background(), "manual")
-
+func TestNewBaseBackupSupervisorValidatesOpts(t *testing.T) {
+	_, err := NewBaseBackupSupervisor(nil)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "run failed")
+
+	e := newRetentionEnv(t)
+	valid := *e.opts
+	for name, mutate := range map[string]func(o *BackupSupervisorOpts){
+		"directory":   func(o *BackupSupervisorOpts) { o.Directory = "" },
+		"wal seg sz":  func(o *BackupSupervisorOpts) { o.WalSegSz = 0 },
+		"backup stor": func(o *BackupSupervisorOpts) { o.BasebackupStor = nil },
+		"wal stor":    func(o *BackupSupervisorOpts) { o.WalStor = nil },
+		"cfg":         func(o *BackupSupervisorOpts) { o.Cfg = nil },
+	} {
+		o := valid
+		mutate(&o)
+		_, err := NewBaseBackupSupervisor(&o)
+		require.Error(t, err, name)
+	}
 }
 
-func TestBaseBackupSupervisorTriggerAsyncDefaultsSourceToManual(t *testing.T) {
-	runner := &fakeBackupRunner{}
-	s := newSupervisorForTest(NewBackupState(), runner)
+func TestBackupStatusStartsIdle(t *testing.T) {
+	s, _ := newTestSupervisor(t, nil)
+	st := s.BackupStatus()
+	assert.False(t, st.Running)
+	assert.Equal(t, BackupRunIdle, st.Status)
+}
+
+func TestOnlyOneRunAtATime(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	s, _ := newTestSupervisor(t, func(context.Context, string) error {
+		close(started)
+		<-release
+		return nil
+	})
 
 	state, err := s.TriggerBackupAsync(context.Background(), "")
-
 	require.NoError(t, err)
-	require.NotNil(t, state)
-	assert.Equal(t, 1, runner.startAsyncCalls)
-	assert.Equal(t, "manual", runner.lastSource)
 	assert.True(t, state.Running)
+	assert.Equal(t, "manual", state.Source)
+	<-started
+
+	_, err = s.TriggerBackupAsync(context.Background(), "manual")
+	require.ErrorIs(t, err, ErrBackupAlreadyRunning)
+	assert.False(t, s.begin("cron"), "cron run is skipped while a backup runs")
+
+	close(release)
+	require.Eventually(t, func() bool { return !s.BackupStatus().Running }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, BackupRunSucceeded, s.BackupStatus().Status)
+	assert.True(t, s.begin("cron"), "slot is free again")
 }
 
-func TestBaseBackupSupervisorTriggerAsyncPropagatesRunnerError(t *testing.T) {
-	runner := &fakeBackupRunner{startAsyncErr: ErrBackupAlreadyRunning}
-	s := newSupervisorForTest(NewBackupState(), runner)
-
-	state, err := s.TriggerBackupAsync(context.Background(), "manual")
-
-	assert.Nil(t, state)
-	assert.ErrorIs(t, err, ErrBackupAlreadyRunning)
-}
-
-func TestBaseBackupSupervisorBackupStatusReturnsStateSnapshot(t *testing.T) {
-	state := NewBackupState()
-	require.True(t, state.Begin("manual"))
-	s := newSupervisorForTest(state, &fakeBackupRunner{})
-
-	snap := s.BackupStatus()
-
-	assert.True(t, snap.Running)
-	assert.Equal(t, BackupRunRunning, snap.Status)
-	assert.Equal(t, "manual", snap.Source)
-}
-
-func TestBaseBackupSupervisorHandleRunErrorDoesNotPanic(t *testing.T) {
-	s := newSupervisorForTest(NewBackupState(), &fakeBackupRunner{})
-
-	assert.NotPanics(t, func() {
-		s.handleRunError("scheduled", context.Canceled)
-		s.handleRunError("scheduled", context.DeadlineExceeded)
-		s.handleRunError("scheduled", ErrBackupAlreadyRunning)
-		s.handleRunError("scheduled", errors.New("boom"))
-	})
-}
-
-func TestNewBaseBackupSupervisorNilOptsReturnsError(t *testing.T) {
-	_, err := NewBaseBackupSupervisor(nil)
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "opts cannot be nil")
-}
-
-func TestNewBaseBackupSupervisorValidationErrors(t *testing.T) {
-	backend := st.NewInMemoryStorage()
-	walStor := newPlainVariadicStorage(t, backend)
-
-	validOpts := func() *BackupSupervisorOpts {
-		return &BackupSupervisorOpts{
-			Directory:      "/tmp/backup",
-			WalSegSz:       16 * 1024 * 1024,
-			BasebackupStor: backend,
-			WalStor:        walStor,
-			Cfg:            &config.Config{},
-		}
-	}
-
-	tests := []struct {
-		name    string
-		mutate  func(*BackupSupervisorOpts)
-		wantErr string
-	}{
-		{"empty directory", func(o *BackupSupervisorOpts) { o.Directory = "" }, "opts.Directory cannot be empty"},
-		{"zero wal segment size", func(o *BackupSupervisorOpts) { o.WalSegSz = 0 }, "opts.WalSegSz cannot be 0"},
-		{"nil basebackup storage", func(o *BackupSupervisorOpts) { o.BasebackupStor = nil }, "opts.BasebackupStor cannot be nil"},
-		{"nil wal storage", func(o *BackupSupervisorOpts) { o.WalStor = nil }, "opts.WalStor cannot be nil"},
-		{"nil config", func(o *BackupSupervisorOpts) { o.Cfg = nil }, "opts.Cfg cannot be nil"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			opts := validOpts()
-			tt.mutate(opts)
-			_, err := NewBaseBackupSupervisor(opts)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.wantErr)
-		})
-	}
-}
-
-func TestNewBaseBackupSupervisorValidOptsSucceeds(t *testing.T) {
-	backend := st.NewInMemoryStorage()
-	walStor := newPlainVariadicStorage(t, backend)
-
-	sv, err := NewBaseBackupSupervisor(&BackupSupervisorOpts{
-		Directory:      "/tmp/backup",
-		WalSegSz:       16 * 1024 * 1024,
-		BasebackupStor: backend,
-		WalStor:        walStor,
-		Cfg:            &config.Config{},
-	})
-
-	require.NoError(t, err)
-	assert.NotNil(t, sv)
-}
-
-func TestNewBaseBackupSupervisorUnsupportedRetentionTypeReturnsError(t *testing.T) {
-	backend := st.NewInMemoryStorage()
-	walStor := newPlainVariadicStorage(t, backend)
-
-	_, err := NewBaseBackupSupervisor(&BackupSupervisorOpts{
-		Directory:      "/tmp/backup",
-		WalSegSz:       16 * 1024 * 1024,
-		BasebackupStor: backend,
-		WalStor:        walStor,
-		Cfg: &config.Config{Retention: config.RetentionConfig{
-			Enable: true,
-			Type:   "unknown",
-		}},
-	})
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported backup retention type")
-}
-
-func TestBaseBackupSupervisorRunCronDaemonInvalidCronReturnsError(t *testing.T) {
-	s := &baseBackupSupervisor{
-		l:      testLogger(),
-		opts:   &BackupSupervisorOpts{Cfg: &config.Config{Backup: config.BackupConfig{Cron: "not-a-cron"}}},
-		state:  NewBackupState(),
-		runner: &fakeBackupRunner{},
-		cron:   newBackupCron(),
-	}
-
-	err := s.RunCronDaemon(context.Background())
-
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "add basebackup cron job")
-}
-
-func TestBaseBackupSupervisorRunCronDaemonStopsWhenContextCanceled(t *testing.T) {
-	s := &baseBackupSupervisor{
-		l:      testLogger(),
-		opts:   &BackupSupervisorOpts{Cfg: &config.Config{Backup: config.BackupConfig{Cron: "* * * * *"}}},
-		state:  NewBackupState(),
-		runner: &fakeBackupRunner{},
-		cron:   newBackupCron(),
-	}
-
+func TestTriggerRejectsCanceledContext(t *testing.T) {
+	s, _ := newTestSupervisor(t, func(context.Context, string) error { return nil })
 	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan error, 1)
-	go func() {
-		done <- s.RunCronDaemon(ctx)
-	}()
-
 	cancel()
+	_, err := s.TriggerBackupAsync(ctx, "manual")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, BackupRunIdle, s.BackupStatus().Status)
+}
 
+func TestRunAppliesRetentionOnlyAfterSuccessfulBackup(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour)
+	newer := time.Now().Add(-24 * time.Hour)
+
+	t.Run("backup fails: nothing deleted, status failed", func(t *testing.T) {
+		s, e := newTestSupervisor(t, func(context.Context, string) error { return errors.New("pg unavailable") })
+		e.backup(t, "old", old, "3C/D7000028")
+		e.backup(t, "new", newer, "3C/D9000028")
+
+		require.True(t, s.begin("cron"))
+		s.run(context.Background(), "cron")
+
+		st := s.BackupStatus()
+		assert.False(t, st.Running)
+		assert.Equal(t, BackupRunFailed, st.Status)
+		assert.Contains(t, st.LastError, "pg unavailable")
+		assert.NotNil(t, st.FinishedAt)
+		assert.True(t, exists(filepath.Join(e.backupDir, "old")))
+	})
+
+	t.Run("backup succeeds: retention applied", func(t *testing.T) {
+		s, e := newTestSupervisor(t, func(context.Context, string) error { return nil })
+		e.backup(t, "old", old, "3C/D7000028")
+		e.backup(t, "new", newer, "3C/D9000028")
+
+		require.True(t, s.begin("cron"))
+		s.run(context.Background(), "cron")
+
+		assert.Equal(t, BackupRunSucceeded, s.BackupStatus().Status)
+		assert.False(t, exists(filepath.Join(e.backupDir, "old")))
+		assert.True(t, exists(filepath.Join(e.backupDir, "new")))
+	})
+}
+
+func TestRunRecoversFromPanic(t *testing.T) {
+	s, _ := newTestSupervisor(t, func(context.Context, string) error { panic("boom") })
+	require.True(t, s.begin("manual"))
+	s.run(context.Background(), "manual")
+
+	st := s.BackupStatus()
+	assert.False(t, st.Running)
+	assert.Equal(t, BackupRunFailed, st.Status)
+	assert.Contains(t, st.LastError, "panicked")
+}
+
+func TestRunCronDaemonRejectsInvalidCron(t *testing.T) {
+	s, _ := newTestSupervisor(t, nil)
+	s.opts.Cfg.Backup.Cron = "not a cron"
+	require.Error(t, s.RunCronDaemon(context.Background()))
+}
+
+func TestRunCronDaemonStopsOnCancel(t *testing.T) {
+	s, _ := newTestSupervisor(t, nil)
+	s.opts.Cfg.Backup.Cron = "0 0 1 1 *"
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.RunCronDaemon(ctx) }()
+	cancel()
 	select {
 	case err := <-done:
 		require.NoError(t, err)
-	case <-time.After(time.Second):
-		t.Fatal("backup scheduler did not stop after context cancellation")
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunCronDaemon did not stop")
 	}
 }

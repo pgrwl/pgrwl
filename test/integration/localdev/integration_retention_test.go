@@ -87,7 +87,7 @@ func TestIntegrationRetentionLocaldev(t *testing.T) {
 		},
 	}
 
-	retention, err := backupsv.NewRetentionService(
+	err = backupsv.ApplyRetention(ctx,
 		&backupsv.BackupSupervisorOpts{
 			WalSegSz:       walSegSz,
 			BasebackupStor: backupStorage,
@@ -95,9 +95,6 @@ func TestIntegrationRetentionLocaldev(t *testing.T) {
 			Cfg:            cfg,
 		},
 	)
-	require.NoError(t, err)
-
-	err = retention.RunBeforeBackup(ctx)
 	require.NoError(t, err)
 
 	assertIntegrationMissing(t, ctx, backupStorage, "20260502065500/20260502065500.json")
