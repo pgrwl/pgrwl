@@ -15,9 +15,6 @@
     --text: #d7e2ef;
     --muted: #9ab0c8; /* lifted from #8fa2b5 - passes WCAG AA on --panel */
     --muted2: #a9bfd4;
-    --green: #83e38e;
-    --amber: #ffd166;
-    --red: #ff7c72;
     --blue: #8fd3ff;
     --teal: #7ee7d6;
     --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
@@ -127,51 +124,21 @@ html, body {
 }
 
 .system-chip-ok {
-    color: var(--green);
-    border-color: rgba(131, 227, 142, .45);
-    background: rgba(131, 227, 142, .07);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .system-chip-warn {
-    color: var(--amber);
-    border-color: rgba(255, 209, 102, .45);
-    background: rgba(255, 209, 102, .07);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .system-chip-bad {
-    color: var(--red);
-    border-color: rgba(255, 124, 114, .45);
-    background: rgba(255, 124, 114, .07);
-}
-
-.small-lamp {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: currentColor;
-    flex-shrink: 0;
-}
-
-.small-lamp.ok {
-    color: var(--green);
-    animation: breathe 2.5s ease-in-out infinite;
-}
-
-.small-lamp.warn {
-    color: var(--amber);
-}
-
-.small-lamp.bad {
-    color: var(--red);
-}
-
-@keyframes breathe {
-    0%, 100% {
-        opacity: 1
-    }
-    50% {
-        opacity: .4
-    }
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .btn {
@@ -292,15 +259,15 @@ html, body {
 
 /* Semantic color utilities */
 .ok {
-    color: var(--green);
+    color: var(--text);
 }
 
 .warn {
-    color: var(--amber);
+    color: var(--text);
 }
 
 .bad {
-    color: var(--red);
+    color: var(--text);
 }
 
 .blue {
@@ -326,9 +293,9 @@ html, body {
     gap: 8px;
     margin-bottom: 10px;
     padding: 9px 12px;
-    border: 1px solid rgba(255, 124, 114, .35);
-    background: rgba(255, 124, 114, .07);
-    color: var(--red);
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
     font-size: 12px;
 }
 
@@ -409,19 +376,19 @@ html, body {
     font-size: 26px;
     font-weight: 700;
     line-height: 1.1;
-    color: var(--green);
+    color: var(--text);
 }
 
 .restore-value.ok {
-    color: var(--green);
+    color: var(--text);
 }
 
 .restore-value.bad {
-    color: var(--red);
+    color: var(--text);
 }
 
 .restore-value.warn {
-    color: var(--amber);
+    color: var(--text);
 }
 
 .restore-sub {
@@ -461,15 +428,15 @@ html, body {
 }
 
 .restore-fact strong.ok {
-    color: var(--green);
+    color: var(--text);
 }
 
 .restore-fact strong.bad {
-    color: var(--red);
+    color: var(--text);
 }
 
 .restore-fact strong.warn {
-    color: var(--amber);
+    color: var(--text);
 }
 
 .restore-summary {
@@ -519,8 +486,8 @@ html, body {
 }
 
 .bar.current {
-    background: var(--green);
-    border-color: rgba(131, 227, 142, .55);
+    background: var(--muted2);
+    border-color: var(--line);
 }
 
 .axis {
@@ -636,21 +603,21 @@ html, body {
 }
 
 .badge-green {
-    color: var(--green);
-    border-color: rgba(131, 227, 142, .45);
-    background: rgba(131, 227, 142, .06);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .badge-amber {
-    color: var(--amber);
-    border-color: rgba(255, 209, 102, .45);
-    background: rgba(255, 209, 102, .06);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .badge-red {
-    color: var(--red);
-    border-color: rgba(255, 124, 114, .45);
-    background: rgba(255, 124, 114, .06);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .badge-blue {
@@ -672,21 +639,21 @@ html, body {
 
 /* semantic aliases used in templates */
 .badge-ok {
-    color: var(--green);
-    border-color: rgba(131, 227, 142, .45);
-    background: rgba(131, 227, 142, .06);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .badge-warn {
-    color: var(--amber);
-    border-color: rgba(255, 209, 102, .45);
-    background: rgba(255, 209, 102, .06);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 .badge-bad {
-    color: var(--red);
-    border-color: rgba(255, 124, 114, .45);
-    background: rgba(255, 124, 114, .06);
+    color: var(--text);
+    border-color: var(--line);
+    background: transparent;
 }
 
 /* Filter bar (WAL page) */

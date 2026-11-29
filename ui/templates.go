@@ -41,8 +41,6 @@ func parseTemplates() *template.Template {
 		"chipLabel":   chipLabel,
 		"statusClass": statusClass,
 		"statusText":  statusText,
-		"dotColor":    dotColor,
-		"ringColor":   ringColor,
 		"walCount": func(v View) string {
 			if len(v.Snapshot.WALFiles) == 0 {
 				return ""
@@ -186,24 +184,6 @@ func statusText(s *PgrwlStatus) string {
 		return "STREAMING"
 	}
 	return "STOPPED"
-}
-
-func dotColor(s *PgrwlStatus) template.CSS {
-	switch chipVariant(s) {
-	case stateStreaming:
-		return template.CSS("var(--green)")
-	case stateStopped:
-		return template.CSS("var(--red)")
-	default:
-		return template.CSS("var(--amber)")
-	}
-}
-
-func ringColor(s *PgrwlStatus) template.CSS {
-	if chipVariant(s) == stateStreaming {
-		return template.CSS("var(--green)")
-	}
-	return template.CSS("var(--amber)")
 }
 
 func retentionLabel(c *BriefConfig) string {
@@ -656,7 +636,7 @@ const templates = `
 
   <div class="topbar-right">
     <span class="system-chip system-chip-{{ statusClass .Snapshot.Status }}">
-      <span class="small-lamp {{ statusClass .Snapshot.Status }}"></span>{{ statusText .Snapshot.Status }}
+      {{ statusText .Snapshot.Status }}
     </span>
     <a class="btn" href="/ui/{{ .Active }}?receiver={{ .SelectedIndex }}">refresh</a>
   </div>
@@ -694,7 +674,7 @@ const templates = `
 {{ end }}
 
 {{ define "status-panel-inner" }}
-{{ if .Snapshot.Error }}<div class="error-banner"><span class="small-lamp bad"></span>{{ .Snapshot.Error }}</div>{{ end }}
+{{ if .Snapshot.Error }}<div class="error-banner">{{ .Snapshot.Error }}</div>{{ end }}
 
 {{ $ss := stream . }}
 {{ $cfg := config . }}
@@ -933,7 +913,7 @@ const templates = `
     <h1>Configuration</h1>
   </div>
   <div class="page-actions">
-    <span class="system-chip"><span class="small-lamp {{ if .Snapshot.Error }}bad{{ else }}ok{{ end }}"></span>{{ if .Snapshot.Error }}unreachable{{ else }}receiver ok{{ end }}</span>
+    <span class="system-chip">{{ if .Snapshot.Error }}unreachable{{ else }}receiver ok{{ end }}</span>
   </div>
 </div>
 
