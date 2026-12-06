@@ -17,13 +17,25 @@ const applicationName = "pgrwl_basebackup"
 
 type CreateBaseBackupOpts struct {
 	Directory string
+	// ID names the backup's folder in storage; empty means NewID().
+	ID string
+}
+
+// idFormat lays out a backup ID as the backup's start time in UTC.
+const idFormat = "20060102150405"
+
+func NewID() string {
+	return time.Now().UTC().Format(idFormat)
 }
 
 func CreateBaseBackup(ctx context.Context, opts *CreateBaseBackupOpts) (*backupdto.Result, error) {
 	var err error
 
 	// timestamp
-	ts := time.Now().UTC().Format("20060102150405")
+	ts := opts.ID
+	if ts == "" {
+		ts = NewID()
+	}
 	loggr := slog.With(slog.String("component", "basebackup"), slog.String("id", ts))
 
 	// setup storage

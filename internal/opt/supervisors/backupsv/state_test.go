@@ -25,7 +25,7 @@ func TestBackupStateInitialSnapshot(t *testing.T) {
 func TestBackupStateBeginAndFinishSucceeded(t *testing.T) {
 	state := NewBackupState()
 
-	ok := state.Begin("manual")
+	ok := state.Begin("manual", "")
 	require.True(t, ok)
 
 	running := state.Snapshot()
@@ -51,8 +51,8 @@ func TestBackupStateBeginAndFinishSucceeded(t *testing.T) {
 func TestBackupStateBeginFailsWhileRunning(t *testing.T) {
 	state := NewBackupState()
 
-	require.True(t, state.Begin("cron"))
-	assert.False(t, state.Begin("manual"))
+	require.True(t, state.Begin("cron", ""))
+	assert.False(t, state.Begin("manual", ""))
 
 	snap := state.Snapshot()
 	assert.True(t, snap.Running)
@@ -62,7 +62,7 @@ func TestBackupStateBeginFailsWhileRunning(t *testing.T) {
 func TestBackupStateFinishFailedStoresErrorAndAllowsNextBegin(t *testing.T) {
 	state := NewBackupState()
 
-	require.True(t, state.Begin("cron"))
+	require.True(t, state.Begin("cron", ""))
 	state.Finish(BackupRunFailed, "boom")
 
 	failed := state.Snapshot()
@@ -70,7 +70,7 @@ func TestBackupStateFinishFailedStoresErrorAndAllowsNextBegin(t *testing.T) {
 	assert.Equal(t, BackupRunFailed, failed.Status)
 	assert.Equal(t, "boom", failed.LastError)
 
-	require.True(t, state.Begin("manual"))
+	require.True(t, state.Begin("manual", ""))
 	running := state.Snapshot()
 	assert.True(t, running.Running)
 	assert.Equal(t, BackupRunRunning, running.Status)
@@ -81,7 +81,7 @@ func TestBackupStateFinishFailedStoresErrorAndAllowsNextBegin(t *testing.T) {
 func TestBackupStateSnapshotDeepCopiesTimePointers(t *testing.T) {
 	state := NewBackupState()
 
-	require.True(t, state.Begin("manual"))
+	require.True(t, state.Begin("manual", ""))
 	state.Finish(BackupRunSucceeded, "")
 
 	snap1 := state.Snapshot()
@@ -116,7 +116,7 @@ func TestBackupStateConcurrentBeginAllowsOnlyOneWinner(t *testing.T) {
 		go func() {
 			defer wg.Done()
 
-			if state.Begin("concurrent") {
+			if state.Begin("concurrent", "") {
 				winners.Add(1)
 			}
 		}()

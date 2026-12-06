@@ -163,6 +163,8 @@ func RunReceiveMode(opts *ReceiveModeOpts) error {
 				BaseDir: opts.ReceiveDirectory,
 				Storage: walStor,
 				Cfg:     cfg,
+
+				BackupStatus: backups.BackupStatus,
 			},
 			Backup: &backupapi.Opts{
 				Supervisor: backups,

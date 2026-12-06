@@ -32,12 +32,14 @@ func (f *fakeRetentionService) RunBeforeBackup(ctx context.Context) error {
 }
 
 type fakeBaseBackupCreator struct {
-	calls int
-	err   error
-	panic any
+	calls    int
+	err      error
+	panic    any
+	backupID string
 }
 
-func (f *fakeBaseBackupCreator) Create(ctx context.Context) error {
+func (f *fakeBaseBackupCreator) Create(ctx context.Context, backupID string) error {
+	f.backupID = backupID
 	f.calls++
 	if f.panic != nil {
 		panic(f.panic)
@@ -63,7 +65,7 @@ func newBlockingBaseBackupCreator() *blockingBaseBackupCreator {
 	}
 }
 
-func (c *blockingBaseBackupCreator) Create(ctx context.Context) error {
+func (c *blockingBaseBackupCreator) Create(ctx context.Context, _ string) error {
 	c.once.Do(func() { close(c.started) })
 
 	select {
@@ -197,7 +199,7 @@ func TestBackupRunnerRunRecoversBasebackupPanicAndMarksFailed(t *testing.T) {
 
 func TestBackupRunnerRunReturnsAlreadyRunning(t *testing.T) {
 	state := NewBackupState()
-	require.True(t, state.Begin("existing"))
+	require.True(t, state.Begin("existing", ""))
 
 	runner := newTestRunner(state, &fakeRetentionService{}, &fakeBaseBackupCreator{})
 
@@ -275,4 +277,18 @@ func TestBackupRunnerStartAsyncRecoversPanicAndMarksFailure(t *testing.T) {
 		snap := state.Snapshot()
 		return snap.Status == BackupRunFailed && snap.LastError != ""
 	}, time.Second, 10*time.Millisecond)
+}
+
+func TestBackupRunnerCreatesBackupUnderReservedID(t *testing.T) {
+	state := NewBackupState()
+	creator := &fakeBaseBackupCreator{}
+	runner := newTestRunner(state, &fakeRetentionService{}, creator)
+
+	reserved, err := runner.RunBackupAsync(context.Background(), "manual")
+	require.NoError(t, err)
+	require.Regexp(t, `^\d{14}$`, reserved.BackupID)
+
+	require.Eventually(t, func() bool { return !state.Snapshot().Running }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, reserved.BackupID, creator.backupID)
+	assert.Equal(t, reserved.BackupID, state.Snapshot().BackupID)
 }

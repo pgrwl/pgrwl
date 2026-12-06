@@ -23,6 +23,9 @@ type BackupStore interface {
 		ctx context.Context,
 		backupsToDelete []string,
 	) error
+	// HasObjects reports whether the backup's folder holds any object. A folder
+	// can be listed while empty (SeaweedFS keeps folders of deleted backups).
+	HasObjects(ctx context.Context, backupID string) (bool, error)
 }
 
 type backupStore struct {
@@ -137,6 +140,14 @@ func (s *backupStore) DeleteBackups(
 	}
 
 	return nil
+}
+
+func (s *backupStore) HasObjects(ctx context.Context, backupID string) (bool, error) {
+	files, err := s.opts.BasebackupStor.List(ctx, backupBaseName(backupID))
+	if err != nil {
+		return false, err
+	}
+	return len(files) > 0, nil
 }
 
 func backupBaseName(path string) string {

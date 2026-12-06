@@ -115,7 +115,7 @@ func TestBaseBackupSupervisorTriggerAsyncPropagatesRunnerError(t *testing.T) {
 
 func TestBaseBackupSupervisorBackupStatusReturnsStateSnapshot(t *testing.T) {
 	state := NewBackupState()
-	require.True(t, state.Begin("manual"))
+	require.True(t, state.Begin("manual", ""))
 	s := newSupervisorForTest(state, &fakeBackupRunner{})
 
 	snap := s.BackupStatus()
