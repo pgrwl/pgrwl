@@ -1,76 +1,64 @@
 package storecrypt
 
 import (
-	"context"
-	"crypto/tls"
-	"net/http"
+	"fmt"
+	"net/url"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-)
-
-type RequestChecksumCalculation int
-
-const (
-	// RequestChecksumCalculationUnset is the unset value for RequestChecksumCalculation
-	RequestChecksumCalculationUnset RequestChecksumCalculation = iota
-
-	// RequestChecksumCalculationWhenSupported indicates request checksum will be calculated
-	// if the operation supports input checksums
-	RequestChecksumCalculationWhenSupported
-
-	// RequestChecksumCalculationWhenRequired indicates request checksum will be calculated
-	// if required by the operation or if user elects to set a checksum algorithm in request
-	RequestChecksumCalculationWhenRequired
+	"github.com/minio/minio-go/v7"
+	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 type S3Config struct {
-	EndpointURL                string
-	AccessKeyID                string
-	SecretAccessKey            string
-	Bucket                     string
-	Region                     string
-	UsePathStyle               bool
-	DisableSSL                 bool
-	RequestChecksumCalculation RequestChecksumCalculation
+	EndpointURL     string
+	AccessKeyID     string
+	SecretAccessKey string
+	Bucket          string
+	Region          string
+	UsePathStyle    bool
+	// DisableSSL skips TLS certificate verification. The connection still uses
+	// HTTPS when the endpoint URL has the https:// scheme.
+	DisableSSL bool
 }
 
 type S3Client struct {
-	client *s3.Client
+	client *minio.Client
 	bucket string
 }
 
 // NewS3Client initializes the S3 client and sets up the bucket name
 func NewS3Client(s3Config *S3Config) (*S3Client, error) {
-	// https://github.com/aws/aws-sdk-go-v2/issues/1295
-
-	cfg, err := config.LoadDefaultConfig(
-		context.Background(),
-		config.WithRegion(s3Config.Region),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(s3Config.AccessKeyID, s3Config.SecretAccessKey, "")),
-		config.WithHTTPClient(&http.Client{
-			Transport: &http.Transport{ // <--- here
-				TLSClientConfig: &tls.Config{
-					//nolint:gosec
-					InsecureSkipVerify: s3Config.DisableSSL,
-				},
-			},
-		}),
-	)
+	endpoint, err := url.Parse(s3Config.EndpointURL)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse s3 endpoint url %q: %w", s3Config.EndpointURL, err)
+	}
+	if endpoint.Host == "" {
+		return nil, fmt.Errorf("s3 endpoint url %q has no host", s3Config.EndpointURL)
 	}
 
-	cfg.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
-	cfg.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+	lookup := minio.BucketLookupAuto
+	if s3Config.UsePathStyle {
+		lookup = minio.BucketLookupPath
+	}
 
-	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
-		o.BaseEndpoint = aws.String(s3Config.EndpointURL)
-		o.UsePathStyle = s3Config.UsePathStyle
-		o.RequestChecksumCalculation = aws.RequestChecksumCalculation(s3Config.RequestChecksumCalculation)
+	secure := endpoint.Scheme == "https"
+	transport, err := minio.DefaultTransport(secure)
+	if err != nil {
+		return nil, fmt.Errorf("create s3 transport: %w", err)
+	}
+	if secure {
+		transport.TLSClientConfig.InsecureSkipVerify = s3Config.DisableSSL
+	}
+
+	client, err := minio.New(endpoint.Host, &minio.Options{
+		Creds:        credentials.NewStaticV4(s3Config.AccessKeyID, s3Config.SecretAccessKey, ""),
+		Secure:       secure,
+		Region:       s3Config.Region,
+		BucketLookup: lookup,
+		Transport:    transport,
 	})
+	if err != nil {
+		return nil, fmt.Errorf("create s3 client: %w", err)
+	}
 
 	return &S3Client{
 		client: client,
@@ -78,7 +66,7 @@ func NewS3Client(s3Config *S3Config) (*S3Client, error) {
 	}, nil
 }
 
-func (c *S3Client) Client() *s3.Client {
+func (c *S3Client) Client() *minio.Client {
 	return c.client
 }
 
