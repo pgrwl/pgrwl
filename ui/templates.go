@@ -220,10 +220,19 @@ func retentionClass(c *BriefConfig) string {
 	return cAmber
 }
 
-func backupVariant(status string) string {
+func isCompletedBackup(status string) bool {
 	switch strings.ToLower(status) {
 	case "done", "ok", "success", "completed", "complete":
+		return true
+	}
+	return false
+}
+
+func backupVariant(status string) string {
+	if isCompletedBackup(status) {
 		return "green"
+	}
+	switch strings.ToLower(status) {
 	case "running", "in_progress", "pending":
 		return cAmber
 	case "failed", "error":
@@ -318,17 +327,20 @@ func lastWAL(files []WALFile) *WALFile {
 	return &latest
 }
 
+// lastBackup returns the newest completed backup. A running or incomplete one
+// has no end LSN and cannot be restored from.
 func lastBackup(backups []Backup) *Backup {
-	if len(backups) == 0 {
-		return nil
-	}
-	latest := backups[0]
-	for _, b := range backups[1:] {
-		if b.Started.After(latest.Started) {
+	var latest *Backup
+	for i := range backups {
+		b := &backups[i]
+		if !isCompletedBackup(b.Status) {
+			continue
+		}
+		if latest == nil || b.Started.After(latest.Started) {
 			latest = b
 		}
 	}
-	return &latest
+	return latest
 }
 
 func duration(started, finished time.Time) string {
@@ -656,7 +668,7 @@ const templates = `
 
   <div class="topbar-right">
     <span class="system-chip system-chip-{{ statusClass .Snapshot.Status }}">
-      <span class="small-lamp {{ statusClass .Snapshot.Status }}"></span>{{ statusText .Snapshot.Status }}
+      {{ statusText .Snapshot.Status }}
     </span>
     <a class="btn" href="/ui/{{ .Active }}?receiver={{ .SelectedIndex }}">refresh</a>
   </div>
@@ -694,7 +706,7 @@ const templates = `
 {{ end }}
 
 {{ define "status-panel-inner" }}
-{{ if .Snapshot.Error }}<div class="error-banner"><span class="small-lamp bad"></span>{{ .Snapshot.Error }}</div>{{ end }}
+{{ if .Snapshot.Error }}<div class="error-banner">{{ .Snapshot.Error }}</div>{{ end }}
 
 {{ $ss := stream . }}
 {{ $cfg := config . }}
@@ -933,7 +945,7 @@ const templates = `
     <h1>Configuration</h1>
   </div>
   <div class="page-actions">
-    <span class="system-chip"><span class="small-lamp {{ if .Snapshot.Error }}bad{{ else }}ok{{ end }}"></span>{{ if .Snapshot.Error }}unreachable{{ else }}receiver ok{{ end }}</span>
+    <span class="system-chip">{{ if .Snapshot.Error }}unreachable{{ else }}receiver ok{{ end }}</span>
   </div>
 </div>
 

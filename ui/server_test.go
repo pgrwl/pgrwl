@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
 )
 
 type fakeClient struct{ snap Snapshot }
@@ -144,5 +146,31 @@ func TestWALTableFragmentRendersFilteredRows(t *testing.T) {
 	body := res.Body.String()
 	if !strings.Contains(body, "0001") || strings.Contains(body, "0002") {
 		t.Fatalf("unexpected filtered table:\n%s", body)
+	}
+}
+
+func TestRestoreReadinessIgnoresRunningAndIncompleteBackups(t *testing.T) {
+	started := time.Date(2026, 4, 25, 2, 0, 0, 0, time.UTC)
+	completed := Backup{Label: "pgrwl_20260425020000", Started: started, WALStopLSN: "0/AC000000", Status: "completed"}
+	running := Backup{Label: "pgrwl_20260425030000", Started: started.Add(time.Hour), Status: "running"}
+	incomplete := Backup{Label: "pgrwl_20260425025000", Started: started.Add(50 * time.Minute), Status: "incomplete"}
+	files := []WALFile{
+		{Name: "0000000100000000000000AB", Filename: "0000000100000000000000AB.gz", Ext: "gz"},
+		{Name: "0000000100000000000000AC", Filename: "0000000100000000000000AC.gz", Ext: "gz"},
+	}
+
+	tests := []struct {
+		name      string
+		backups   []Backup
+		wantLabel string
+	}{
+		{"newer running and incomplete backups do not hide a completed one", []Backup{running, incomplete, completed}, cYes},
+		{"only a running backup", []Backup{running}, "no"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := restoreReadiness(View{Snapshot: Snapshot{WALFiles: files, Backups: tt.backups}})
+			assert.Equal(t, tt.wantLabel, got.PossibleLabel, got.Summary)
+		})
 	}
 }
