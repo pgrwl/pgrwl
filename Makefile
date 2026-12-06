@@ -66,6 +66,10 @@ test-integ-scripts-17: ## Slow tests (that runs inside containers)
 test-integ-scripts-18: ## Slow tests (that runs inside containers)
 	@cd test/integration/environ && PG_MAJOR=18 bash run-tests.sh | tee $(CURDIR)/test-integ-scripts-18.log
 
+.PHONY: test-integ-scripts-19
+test-integ-scripts-19: ## Slow tests (that runs inside containers)
+	@cd test/integration/environ && PG_MAJOR=19 bash run-tests.sh | tee $(CURDIR)/test-integ-scripts-19.log
+
 .PHONY: test-integ-par-17
 test-integ-par-17: ## Run integration script-tests in parallel (PG17)
 	@cd test/integration/environ && BUILD=1 PG_MAJOR=17 bash run-tests-par.sh
@@ -73,6 +77,10 @@ test-integ-par-17: ## Run integration script-tests in parallel (PG17)
 .PHONY: test-integ-par-18
 test-integ-par-18: ## Run integration script-tests in parallel (PG18)
 	@cd test/integration/environ && BUILD=1 PG_MAJOR=18 bash run-tests-par.sh
+
+.PHONY: test-integ-par-19
+test-integ-par-19: ## Run integration script-tests in parallel (PG19)
+	@cd test/integration/environ && BUILD=1 PG_MAJOR=19 bash run-tests-par.sh
 
 ######################################################################
 ### profiling
