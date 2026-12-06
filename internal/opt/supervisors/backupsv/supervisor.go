@@ -14,6 +14,10 @@ import (
 
 var ErrBackupAlreadyRunning = errors.New("basebackup is already running")
 
+// ErrNotConnected: the supervisor is not created yet because PostgreSQL has not
+// been reachable since startup (receive mode creates it on first connect).
+var ErrNotConnected = errors.New("not connected to PostgreSQL yet")
+
 type BackupSupervisorOpts struct {
 	Directory      string
 	WalSegSz       uint64
