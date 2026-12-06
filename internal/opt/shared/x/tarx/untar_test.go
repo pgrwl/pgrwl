@@ -62,6 +62,20 @@ func runUntarCommonTests(t *testing.T, fn untarFunc) {
 		assertFileContent(t, filepath.Join(dest, "x", "y", "z", "file.txt"), "nested-data")
 	})
 
+	t.Run("rejects entries that escape the destination", func(t *testing.T) {
+		base := t.TempDir()
+		dest := filepath.Join(base, "dest")
+		assert.NoError(t, os.Mkdir(dest, 0o700))
+
+		archive := buildTar(t, []tarEntry{
+			fileEntry("../evil.txt", "pwned"),
+		})
+
+		err := fn(bytes.NewReader(archive), dest)
+		assert.Error(t, err)
+		assert.NoFileExists(t, filepath.Join(base, "evil.txt"))
+	})
+
 	t.Run("overwrites existing file contents", func(t *testing.T) {
 		dest := t.TempDir()
 		target := filepath.Join(dest, "same.txt")
