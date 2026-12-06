@@ -158,7 +158,8 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 5Gi
+      # room for the data generator's 50Gi target (08-data-generator.yaml)
+      storage: 60Gi
 
 ---
 apiVersion: apps/v1

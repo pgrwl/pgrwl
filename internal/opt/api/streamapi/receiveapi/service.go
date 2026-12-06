@@ -3,6 +3,8 @@ package receiveapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"github.com/pgrwl/pgrwl/internal/opt/api"
 	"github.com/pgrwl/pgrwl/internal/opt/basebackup/backupdto"
 	st "github.com/pgrwl/pgrwl/internal/opt/shared/storecrypt"
+	"github.com/pgrwl/pgrwl/internal/opt/supervisors/backupsv"
 
 	"github.com/pgrwl/pgrwl/internal/core/xlog"
 )
@@ -30,6 +33,8 @@ type svc struct {
 	pgrw    xlog.PgReceiveWal // direct access to running state
 	baseDir string
 	storage *st.VariadicStorage
+
+	backupStatus func() backupsv.BackupRunState
 }
 
 var _ Service = &svc{}
@@ -40,6 +45,8 @@ func NewService(opts *Opts) Service {
 		pgrw:    opts.PGRW,
 		baseDir: opts.BaseDir,
 		storage: opts.Storage,
+
+		backupStatus: opts.BackupStatus,
 	}
 }
 
@@ -142,34 +149,33 @@ func (s *svc) ListBackups(ctx context.Context) ([]Backup, error) {
 		return nil, err
 	}
 
-	backups := make([]Backup, 0, len(dirs))
+	// The running backup's folder may not exist yet: objects appear only when
+	// their upload completes.
+	var running *backupsv.BackupRunState
+	if s.backupStatus != nil {
+		if bs := s.backupStatus(); bs.Running && bs.BackupID != "" {
+			running = &bs
+		}
+	}
+
+	backups := make([]Backup, 0, len(dirs)+1)
+	runningListed := false
 	for dir := range dirs {
 		label := filepath.Base(dir)
-
-		b := Backup{
-			Label:  "pgrwl_" + label,
-			Status: "unknown",
+		b, ok := s.backupEntry(ctx, backupStor, label, running)
+		if !ok {
+			continue
 		}
-
-		// Try to read the manifest to enrich the entry.
-		manifestPath := filepath.ToSlash(filepath.Join(label, label+".json"))
-		rc, readErr := backupStor.Get(ctx, manifestPath)
-		if readErr == nil {
-			var result backupdto.Result
-			if decErr := json.NewDecoder(rc).Decode(&result); decErr == nil {
-				b.SizeGB = float64(result.BytesTotal) / (1024 * 1024 * 1024)
-				b.WALStartLSN = result.StartLSN.String()
-				b.WALStopLSN = result.StopLSN.String()
-				b.Status = "completed"
-				b.Started = result.StartedAt
-				b.Finished = result.FinishedAt
-			}
-			_ = rc.Close()
-		} else {
-			// Manifest absent -> backup in progress or failed.
-			b.Status = "in_progress"
+		if running != nil && label == running.BackupID {
+			runningListed = true
 		}
-
+		backups = append(backups, b)
+	}
+	if running != nil && !runningListed {
+		b := Backup{Label: "pgrwl_" + running.BackupID, Status: backupStatusRunning}
+		if running.StartedAt != nil {
+			b.Started = *running.StartedAt
+		}
 		backups = append(backups, b)
 	}
 
@@ -185,4 +191,61 @@ func (s *svc) ListBackups(ctx context.Context) ([]Backup, error) {
 	})
 
 	return backups, nil
+}
+
+const (
+	backupStatusCompleted  = "completed"
+	backupStatusRunning    = "running"
+	backupStatusIncomplete = "incomplete" // data but no manifest: interrupted, never restorable
+	backupStatusError      = "error"      // the state could not be read, e.g. a storage error
+)
+
+// backupEntry describes one backup folder. ok is false for an empty folder,
+// which SeaweedFS keeps after a backup's objects are deleted.
+func (s *svc) backupEntry(ctx context.Context, stor st.Storage, label string, running *backupsv.BackupRunState) (Backup, bool) {
+	b := Backup{Label: "pgrwl_" + label}
+
+	rc, err := stor.Get(ctx, filepath.ToSlash(filepath.Join(label, label+".json")))
+	if err == nil {
+		defer func() { _ = rc.Close() }()
+		var result backupdto.Result
+		if decErr := json.NewDecoder(rc).Decode(&result); decErr != nil {
+			s.log().WarnContext(ctx, "cannot decode backup manifest", slog.String("backup", label), slog.Any("err", decErr))
+			b.Status = backupStatusError
+			return b, true
+		}
+		b.Status = backupStatusCompleted
+		b.SizeGB = float64(result.BytesTotal) / (1024 * 1024 * 1024)
+		b.WALStartLSN = result.StartLSN.String()
+		b.WALStopLSN = result.StopLSN.String()
+		b.Started = result.StartedAt
+		b.Finished = result.FinishedAt
+		return b, true
+	}
+
+	if running != nil && label == running.BackupID {
+		b.Status = backupStatusRunning
+		if running.StartedAt != nil {
+			b.Started = *running.StartedAt
+		}
+		return b, true
+	}
+
+	if !errors.Is(err, fs.ErrNotExist) {
+		s.log().WarnContext(ctx, "cannot read backup manifest", slog.String("backup", label), slog.Any("err", err))
+		b.Status = backupStatusError
+		return b, true
+	}
+
+	files, listErr := stor.List(ctx, label)
+	if listErr != nil {
+		s.log().WarnContext(ctx, "cannot list backup objects", slog.String("backup", label), slog.Any("err", listErr))
+		b.Status = backupStatusError
+		return b, true
+	}
+	if len(files) == 0 {
+		return b, false
+	}
+	b.Status = backupStatusIncomplete
+	return b, true
 }

@@ -144,36 +144,6 @@ html, body {
     background: rgba(255, 124, 114, .07);
 }
 
-.small-lamp {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: currentColor;
-    flex-shrink: 0;
-}
-
-.small-lamp.ok {
-    color: var(--green);
-    animation: breathe 2.5s ease-in-out infinite;
-}
-
-.small-lamp.warn {
-    color: var(--amber);
-}
-
-.small-lamp.bad {
-    color: var(--red);
-}
-
-@keyframes breathe {
-    0%, 100% {
-        opacity: 1
-    }
-    50% {
-        opacity: .4
-    }
-}
-
 .btn {
     color: var(--muted2);
     background: var(--panel);

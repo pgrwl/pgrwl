@@ -1,0 +1,142 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: data-generator-secret
+  namespace: pgrwl-test
+type: Opaque
+stringData:
+  PGHOST: "postgres.pgrwl-test.svc"
+  PGPORT: "5432"
+  PGUSER: "postgres"
+  PGPASSWORD: "postgres"
+  PGDATABASE: "postgres"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: data-generator-script
+  namespace: pgrwl-test
+data:
+  generate-data.sh: |
+    #!/usr/bin/env sh
+    # Grows the database: inserts BATCH_ROWS rows of ~ROW_BYTES each every
+    # INTERVAL_SECONDS into a table that is never dropped, until the database
+    # reaches TARGET_DB_SIZE_MB (0 = grow without limit), then idles.
+    set -eu
+
+    TABLE="pgrwl_datagen"
+
+    for v in TARGET_DB_SIZE_MB BATCH_ROWS ROW_BYTES INTERVAL_SECONDS; do
+      eval "val=\${$v}"
+      case "$val" in
+        ''|*[!0-9]*) echo "$v must be a non-negative integer, got '$val'"; exit 1 ;;
+      esac
+    done
+
+    # payload = concatenated md5 hex strings (32 chars each), distinct per row,
+    # so TOAST compression cannot shrink large rows
+    CHUNKS=$(( (ROW_BYTES + 31) / 32 ))
+
+    echo "starting data generator"
+    echo "PGHOST=${PGHOST} PGDATABASE=${PGDATABASE}"
+    echo "TARGET_DB_SIZE_MB=${TARGET_DB_SIZE_MB} BATCH_ROWS=${BATCH_ROWS} ROW_BYTES=${ROW_BYTES} INTERVAL_SECONDS=${INTERVAL_SECONDS}"
+
+    wait_for_postgres() {
+      echo "waiting for PostgreSQL to become ready..."
+      until pg_isready; do
+        echo "PostgreSQL is not ready yet, sleeping..."
+        sleep 2
+      done
+      until psql -v ON_ERROR_STOP=1 -c "SELECT 1;" >/dev/null; do
+        echo "PostgreSQL accepts connections, but query failed, sleeping..."
+        sleep 2
+      done
+      echo "PostgreSQL is ready"
+    }
+
+    db_size_mb() {
+      psql -Atc "SELECT pg_database_size(current_database()) / 1024 / 1024;"
+    }
+
+    wait_for_postgres
+
+    psql -v ON_ERROR_STOP=1 -c "
+      CREATE TABLE IF NOT EXISTS ${TABLE} (
+        id         bigserial   PRIMARY KEY,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        payload    text        NOT NULL
+      );"
+
+    while true; do
+      size_mb=$(db_size_mb)
+
+      if [ "${TARGET_DB_SIZE_MB}" -gt 0 ] && [ "${size_mb}" -ge "${TARGET_DB_SIZE_MB}" ]; then
+        echo "$(date -Iseconds) database is ${size_mb} MB, target ${TARGET_DB_SIZE_MB} MB reached, idle"
+        sleep 60
+        continue
+      fi
+
+      psql -v ON_ERROR_STOP=1 -q -c "
+        INSERT INTO ${TABLE} (payload)
+        SELECT (SELECT string_agg(md5(random()::text), '')
+                FROM generate_series(1, ${CHUNKS})
+                WHERE g.i > 0)
+        FROM generate_series(1, ${BATCH_ROWS}) AS g(i);"
+
+      echo "$(date -Iseconds) inserted ${BATCH_ROWS} rows x ~${ROW_BYTES} B, database is $(db_size_mb) MB"
+      sleep "${INTERVAL_SECONDS}"
+    done
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: data-generator
+  namespace: pgrwl-test
+  labels:
+    app: data-generator
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: data-generator
+  template:
+    metadata:
+      labels:
+        app: data-generator
+    spec:
+      containers:
+        - name: data-generator
+          image: postgres:17.9-alpine3.23
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - /scripts/generate-data.sh
+          env:
+            # Stop growing at this database size, in MB (0 = no limit). 51200 MB = 50Gi.
+            # Keep it below the postgres-data PVC size (60Gi in 02-postgres.yaml).
+            - name: TARGET_DB_SIZE_MB
+              value: "51200"
+            # Rows inserted per batch.
+            - name: BATCH_ROWS
+              value: "10000"
+            # Approximate size of each row's payload, in bytes.
+            - name: ROW_BYTES
+              value: "1024"
+            # Pause between batches. The defaults add ~10 MB every 2s (~1 GB in ~4 min, 50Gi in ~3 h).
+            - name: INTERVAL_SECONDS
+              value: "2"
+          envFrom:
+            - secretRef:
+                name: data-generator-secret
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+
+      volumes:
+        - name: script
+          configMap:
+            name: data-generator-script
+            defaultMode: 0755

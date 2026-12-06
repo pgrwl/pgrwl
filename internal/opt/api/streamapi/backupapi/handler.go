@@ -51,6 +51,13 @@ func writeStartBackupError(w http.ResponseWriter, err error) {
 		})
 		return
 
+	case errors.Is(err, backupsv.ErrNotConnected):
+		httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status": "not_connected",
+			"error":  err.Error(),
+		})
+		return
+
 	default:
 		slog.Error("manual basebackup trigger failed", slog.Any("err", err))
 

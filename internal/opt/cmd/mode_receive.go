@@ -19,7 +19,6 @@ import (
 	"github.com/pgrwl/pgrwl/internal/opt/api/streamapi"
 
 	"github.com/pgrwl/pgrwl/config"
-	"github.com/pgrwl/pgrwl/internal/core/conv"
 	"github.com/pgrwl/pgrwl/internal/core/xlog"
 	"github.com/pgrwl/pgrwl/internal/opt/api"
 	"github.com/pgrwl/pgrwl/internal/opt/metrics/backupmetrics"
@@ -80,26 +79,43 @@ func RunReceiveMode(opts *ReceiveModeOpts) error {
 	}
 
 	//////////////////////////////////////////////////////////////////////
-	// Init WAL-receiver first.
+	// Init what does not need PostgreSQL: directories, storage, metrics.
 	//
-	// This remains the core component. If it cannot be initialized, receive
-	// mode must not start.
+	// The uploader and the HTTP API start right away, so finished WAL keeps
+	// being archived and /healthz answers even while PostgreSQL is down (for
+	// example when this process restarts during a primary outage). The WAL
+	// receiver and the basebackup supervisor are created in the background
+	// once PostgreSQL is reachable; until then these refs stand in for them.
 
 	loggr.InfoContext(ctx, "receiver opts", slog.Any("opts", opts))
 
-	comp, err := initComponents(ctx, opts, loggr, cfg)
+	if err := os.MkdirAll(opts.ReceiveDirectory, 0o750); err != nil {
+		return fmt.Errorf("create receive directory: %w", err)
+	}
+
+	walStor, err := initWalStorage(loggr, opts)
 	if err != nil {
-		return err
+		return fmt.Errorf("init wal storage: %w", err)
+	}
+
+	basebackupStor, err := initBasebackupStorage(cfg.Main.Directory)
+	if err != nil {
+		return fmt.Errorf("init basebackup storage: %w", err)
 	}
 
 	initMetricsWhenEnabled(ctx, cfg, loggr)
 
+	pgrw := &pgrwRef{}
+	backups := &backupRef{}
+
+	var wg sync.WaitGroup
+
 	//////////////////////////////////////////////////////////////////////
 	// Main WAL receiver loop.
 	//
-	// Critical component. Any error or panic is fatal.
-
-	var wg sync.WaitGroup
+	// Critical component. Any error or panic is fatal. It first waits for
+	// PostgreSQL (forever, or ~5 minutes with no_loop), then creates the
+	// receiver and the basebackup supervisor.
 
 	wg.Add(1)
 	go func() {
@@ -111,50 +127,12 @@ func RunReceiveMode(opts *ReceiveModeOpts) error {
 			}
 		}()
 
-		loggr.Info("wal-receiver started")
-
-		if err := comp.pgrw.Run(ctx); err != nil {
-			if errors.Is(err, context.Canceled) {
-				loggr.Info("wal-receiver stopped", slog.String("reason", "context canceled"))
-				return
-			}
-
-			sendFatalErr(fmt.Errorf("streaming failed: %w", err))
-			return
-		}
-
-		loggr.Info("wal-receiver stopped")
-	}()
-
-	//////////////////////////////////////////////////////////////////////
-	// Basebackup supervisor.
-	//
-	// Optional/non-critical component in merged receive mode.
-	//
-	// If it fails, WAL receiving must continue. Errors are logged only.
-	// This starts the cron-based backup daemon only when backup.cron is set.
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-
-		defer func() {
-			if r := recover(); r != nil {
-				loggr.Error("basebackup supervisor panicked",
-					slog.Any("panic", r),
-					slog.String("goroutine", "basebackup-supervisor"),
-				)
-			}
-		}()
-
-		if err := comp.basebackupSupervisor.RunCronDaemon(ctx); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-
-			loggr.Error("basebackup supervisor failed", slog.Any("err", err))
-			return
-		}
+		runReceiver(ctx, &receiverDeps{
+			opts: opts, cfg: cfg, loggr: loggr,
+			pgrw: pgrw, backups: backups,
+			walStor: walStor, basebackupStor: basebackupStor,
+			wg: &wg, sendFatalErr: sendFatalErr,
+		})
 	}()
 
 	//////////////////////////////////////////////////////////////////////
@@ -181,13 +159,15 @@ func RunReceiveMode(opts *ReceiveModeOpts) error {
 
 		handlers := streamapi.Init(&streamapi.Opts{
 			Receive: &receiveapi.Opts{
-				PGRW:    comp.pgrw,
+				PGRW:    pgrw,
 				BaseDir: opts.ReceiveDirectory,
-				Storage: comp.walStor,
+				Storage: walStor,
 				Cfg:     cfg,
+
+				BackupStatus: backups.BackupStatus,
 			},
 			Backup: &backupapi.Opts{
-				Supervisor: comp.basebackupSupervisor,
+				Supervisor: backups,
 				AppCtx:     ctx,
 			},
 			Cfg: cfg,
@@ -217,9 +197,9 @@ func RunReceiveMode(opts *ReceiveModeOpts) error {
 			}
 		}()
 
-		u := receivesv.NewArchiveSupervisor(cfg, comp.walStor, &receivesv.Opts{
+		u := receivesv.NewArchiveSupervisor(cfg, walStor, &receivesv.Opts{
 			ReceiveDirectory: opts.ReceiveDirectory,
-			PGRW:             comp.pgrw,
+			PGRW:             pgrw,
 		})
 
 		if err := u.Run(ctx); err != nil {
@@ -291,72 +271,122 @@ func RunReceiveMode(opts *ReceiveModeOpts) error {
 	return runErr
 }
 
-type components struct {
-	pgrw                 xlog.PgReceiveWal
-	walStor              *st.VariadicStorage
-	basebackupSupervisor backupsv.BaseBackupSupervisor
+// receiverDeps is what the receiver goroutine needs to create the WAL receiver
+// and the basebackup supervisor once PostgreSQL is reachable.
+type receiverDeps struct {
+	opts           *ReceiveModeOpts
+	cfg            *config.Config
+	loggr          *slog.Logger
+	pgrw           *pgrwRef
+	backups        *backupRef
+	walStor        *st.VariadicStorage
+	basebackupStor st.Storage
+	wg             *sync.WaitGroup
+	sendFatalErr   func(error)
 }
 
-func initComponents(
-	ctx context.Context,
-	opts *ReceiveModeOpts,
-	loggr *slog.Logger,
-	cfg *config.Config,
-) (*components, error) {
-	// init replication connection
-	// NOTE: pgrw responsible for closing it, even during reconnects
-	// NOTE: do not share this connection between wal-streaming and basebackup-streaming
+// runReceiver waits for PostgreSQL, creates the WAL receiver and the
+// basebackup supervisor, publishes them through the refs, starts the backup
+// cron in the background, then runs the receiver until ctx is done or it fails.
+func runReceiver(ctx context.Context, d *receiverDeps) {
+	streamingConn, err := connectPostgres(ctx, d.loggr, d.opts)
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return
+		}
+		d.sendFatalErr(fmt.Errorf("connect to postgres: %w", err))
+		return
+	}
+
+	receiver := xlog.NewPgReceiver(ctx, streamingConn, &xlog.PgReceiveWalOpts{
+		ReceiveDirectory: d.opts.ReceiveDirectory,
+		Slot:             d.opts.Slot,
+		NoLoop:           d.opts.NoLoop,
+	})
+	d.pgrw.set(receiver)
+
+	basebackupSupervisor, err := backupsv.NewBaseBackupSupervisor(&backupsv.BackupSupervisorOpts{
+		Directory:      d.opts.ReceiveDirectory,
+		WalSegSz:       streamingConn.StartupInfo.WalSegSz,
+		BasebackupStor: d.basebackupStor,
+		WalStor:        d.walStor,
+		Cfg:            d.cfg,
+	})
+	if err != nil {
+		d.sendFatalErr(fmt.Errorf("init basebackup supervisor: %w", err))
+		return
+	}
+	d.backups.set(basebackupSupervisor)
+
+	//////////////////////////////////////////////////////////////////
+	// Basebackup supervisor.
+	//
+	// Optional/non-critical component in merged receive mode.
+	// If it fails, WAL receiving must continue. Errors are logged only.
+
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+
+		defer func() {
+			if r := recover(); r != nil {
+				d.loggr.Error("basebackup supervisor panicked",
+					slog.Any("panic", r),
+					slog.String("goroutine", "basebackup-supervisor"),
+				)
+			}
+		}()
+
+		if err := basebackupSupervisor.RunCronDaemon(ctx); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+
+			d.loggr.Error("basebackup supervisor failed", slog.Any("err", err))
+			return
+		}
+	}()
+
+	d.loggr.Info("wal-receiver started")
+
+	if err := receiver.Run(ctx); err != nil {
+		if errors.Is(err, context.Canceled) {
+			d.loggr.Info("wal-receiver stopped", slog.String("reason", "context canceled"))
+			return
+		}
+
+		d.sendFatalErr(fmt.Errorf("streaming failed: %w", err))
+		return
+	}
+
+	d.loggr.Info("wal-receiver stopped")
+}
+
+// connectPostgres opens the replication connection used by the WAL receiver,
+// retrying until PostgreSQL is reachable. With no_loop it gives up after ~5
+// minutes, as before; otherwise it waits until shutdown.
+//
+// NOTE: pgrw is responsible for closing it, even during reconnects.
+// NOTE: do not share this connection between wal-streaming and basebackup-streaming.
+func connectPostgres(ctx context.Context, loggr *slog.Logger, opts *ReceiveModeOpts) (*xlog.StreamingConn, error) {
+	maxAttempts := 0 // until ctx is done
+	if opts.NoLoop {
+		maxAttempts = 60 // 5s * 60 = 5m
+	}
 	streamingConn, err := retry.Do(ctx, retry.Policy{
-		// connect with retry (5s * 60 = 300s = 5m)
 		Delay:       5 * time.Second,
-		MaxAttempts: 60,
+		MaxAttempts: maxAttempts,
 		Logger:      loggr.With("retry", "open-conn:mode-receive"),
 	}, func(ctx context.Context) (*xlog.StreamingConn, error) {
 		return xlog.OpenReplicationConn(ctx, loggr, opts.Slot)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("init streaming conn: %w", err)
+		return nil, err
 	}
 	if err := checkStreamingConn(streamingConn); err != nil {
 		return nil, err
 	}
-
-	// init pgrw
-	pgrw, err := initPgrw(ctx, streamingConn, opts)
-	if err != nil {
-		return nil, fmt.Errorf("init wal receiver: %w", err)
-	}
-
-	// init receive/archive dependencies
-
-	walSegSz := streamingConn.StartupInfo.WalSegSz
-
-	walStor, err := initWalStorage(loggr, opts, walSegSz)
-	if err != nil {
-		return nil, fmt.Errorf("init wal storage: %w", err)
-	}
-
-	basebackupStor, err := initBasebackupStorage(cfg.Main.Directory)
-	if err != nil {
-		return nil, fmt.Errorf("init basebackup storage: %w", err)
-	}
-
-	basebackupSupervisor, err := backupsv.NewBaseBackupSupervisor(&backupsv.BackupSupervisorOpts{
-		Directory:      opts.ReceiveDirectory,
-		WalSegSz:       walSegSz,
-		BasebackupStor: basebackupStor,
-		WalStor:        walStor,
-		Cfg:            cfg,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("init basebackup supervisor: %w", err)
-	}
-
-	return &components{
-		pgrw:                 pgrw,
-		walStor:              walStor,
-		basebackupSupervisor: basebackupSupervisor,
-	}, nil
+	return streamingConn, nil
 }
 
 func initMetricsWhenEnabled(ctx context.Context, cfg *config.Config, loggr *slog.Logger) {
@@ -378,47 +408,20 @@ func checkStreamingConn(streamingConn *xlog.StreamingConn) error {
 	return nil
 }
 
-func initPgrw(ctx context.Context, streamingConn *xlog.StreamingConn, opts *ReceiveModeOpts) (xlog.PgReceiveWal, error) {
-	// ensure dirs
-	if err := os.MkdirAll(opts.ReceiveDirectory, 0o750); err != nil {
-		return nil, err
-	}
+// walUploadPartSize is the S3 multipart part size for streamed (compressed
+// and/or encrypted) WAL uploads. It equals the default WAL segment size, so a
+// default segment is one part; larger segments simply use several parts. It is
+// fixed so WAL storage can be set up before PostgreSQL is reachable.
+const walUploadPartSize = 16 * 1024 * 1024
 
-	// construct pgrw
-	return xlog.NewPgReceiver(ctx, streamingConn, &xlog.PgReceiveWalOpts{
-		ReceiveDirectory: opts.ReceiveDirectory,
-		Slot:             opts.Slot,
-		NoLoop:           opts.NoLoop,
-	}), nil
-}
+func initWalStorage(loggr *slog.Logger, opts *ReceiveModeOpts) (*st.VariadicStorage, error) {
+	loggr.Info("init wal storage", slog.Int64("multipart_part_size", walUploadPartSize))
 
-func initWalStorage(
-	loggr *slog.Logger,
-	opts *ReceiveModeOpts,
-	walSegSzUint64 uint64,
-) (*st.VariadicStorage, error) {
-	loggr.Info("init wal storage")
-
-	walSegSz, err := conv.Uint64ToInt64(walSegSzUint64)
-	if err != nil {
-		return nil, fmt.Errorf("convert wal segment size: %w", err)
-	}
-
-	loggr.Info("set multipart chunk part size",
-		slog.String("storage", "wal-stor"),
-		slog.Int64("sz", walSegSz),
-	)
-
-	stor, err := api.SetupStorage(&api.SetupStorageOpts{
+	return api.SetupStorage(&api.SetupStorageOpts{
 		BaseDir:         opts.ReceiveDirectory,
 		SubPath:         config.LocalFSStorageSubpath,
-		S3PartSizeBytes: walSegSz,
+		S3PartSizeBytes: walUploadPartSize,
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	return stor, nil
 }
 
 func initBasebackupStorage(baseDir string) (st.Storage, error) {

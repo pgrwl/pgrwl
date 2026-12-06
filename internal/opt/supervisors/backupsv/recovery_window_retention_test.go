@@ -3,6 +3,7 @@ package backupsv
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ type fakeBackupStore struct {
 	readErrs  map[string]error
 	deleteErr error
 	deleted   []string
+
+	objects map[string]bool
 }
 
 var _ BackupStore = (*fakeBackupStore)(nil)
@@ -33,6 +36,7 @@ func newFakeBackupStore() *fakeBackupStore {
 		dirs:      make(map[string]bool),
 		manifests: make(map[string]*backupdto.Result),
 		readErrs:  make(map[string]error),
+		objects:   make(map[string]bool),
 	}
 }
 
@@ -64,6 +68,10 @@ func (s *fakeBackupStore) DeleteBackups(_ context.Context, backupsToDelete []str
 	}
 	s.deleted = append(s.deleted, backupsToDelete...)
 	return nil
+}
+
+func (s *fakeBackupStore) HasObjects(_ context.Context, backupID string) (bool, error) {
+	return s.objects[backupID], nil
 }
 
 type fakeWALCleaner struct {
@@ -240,7 +248,7 @@ func TestRecoveryWindowRetentionLoadSuccessfulBackupsSkipsUnreadableAndInvalidBa
 
 	retention := newRetentionForTest(retentionConfigForTest(), store, &fakeWALCleaner{})
 
-	got, err := retention.loadSuccessfulBackups(context.Background())
+	got, _, err := retention.loadSuccessfulBackups(context.Background())
 
 	require.NoError(t, err)
 	require.Len(t, got, 1)
@@ -350,4 +358,42 @@ func TestRecoveryWindowRetentionRunBeforeBackupSkipsWhenNoSuccessfulBackups(t *t
 	require.NoError(t, err)
 	assert.Empty(t, store.deleted)
 	assert.Equal(t, 0, cleaner.calls)
+}
+
+func TestRecoveryWindowRetentionDeletesInterruptedBackupsOlderThanAnchor(t *testing.T) {
+	store := newFakeBackupStore()
+	now := time.Now().UTC()
+	store.dirs = map[string]bool{
+		"20260422065500": true, // completed, older than anchor: deleted by recovery window
+		"20260428065500": true, // completed: anchor (72h window)
+		"20260501065500": true, // completed, newer
+		"20260419000000": true, // manifest unreadable (storage error): kept
+		"20260420000000": true, // interrupted, older than anchor: deleted
+		"20260421000000": true, // empty folder of a deleted backup: nothing to delete
+		"20260425000000": true, // interrupted, older than anchor: deleted
+		"20260430000000": true, // interrupted, newer than anchor: kept
+	}
+	store.manifests["20260422065500"] = manifestResultAt(t, now.Add(-10*24*time.Hour), 1, "0/1000000")
+	store.manifests["20260428065500"] = manifestResultAt(t, now.Add(-4*24*time.Hour), 1, "0/2000000")
+	store.manifests["20260501065500"] = manifestResultAt(t, now.Add(-24*time.Hour), 1, "0/3000000")
+	store.readErrs["20260419000000"] = errors.New("503 slow down")
+	for _, id := range []string{"20260420000000", "20260421000000", "20260425000000", "20260430000000"} {
+		store.readErrs[id] = fs.ErrNotExist
+	}
+	store.objects["20260420000000"] = true
+	store.objects["20260425000000"] = true
+	store.objects["20260430000000"] = true
+
+	cfg := retentionConfigForTest()
+	cfg.Retention.KeepDurationParsed = 72 * time.Hour
+	retention := newRetentionForTest(cfg, store, &fakeWALCleaner{})
+
+	require.NoError(t, retention.RunBeforeBackup(context.Background()))
+	assert.Equal(t, []string{"20260422065500", "20260420000000", "20260425000000"}, store.deleted)
+}
+
+func TestIncompleteOlderThan(t *testing.T) {
+	got := incompleteOlderThan([]string{"20260430000000", "20260420000000", "20260428065500"}, "20260428065500")
+	assert.Equal(t, []string{"20260420000000"}, got)
+	assert.Empty(t, incompleteOlderThan(nil, "20260428065500"))
 }

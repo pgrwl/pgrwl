@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+
+	"github.com/pgrwl/pgrwl/internal/opt/basebackup/backup"
 )
 
 type BackupRunnerOpts struct {
@@ -37,11 +39,12 @@ func NewBackupRunner(opts *BackupRunnerOpts) BackupRunner {
 }
 
 func (r *backupRunner) RunBackupSync(ctx context.Context, source string) error {
-	if _, err := r.reserve(ctx, source); err != nil {
+	state, err := r.reserve(ctx, source)
+	if err != nil {
 		return err
 	}
 
-	return r.runReserved(ctx, source)
+	return r.runReserved(ctx, source, state.BackupID)
 }
 
 func (r *backupRunner) RunBackupAsync(ctx context.Context, source string) (*BackupRunState, error) {
@@ -51,7 +54,7 @@ func (r *backupRunner) RunBackupAsync(ctx context.Context, source string) (*Back
 	}
 
 	go func() {
-		if err := r.runReserved(ctx, source); err != nil {
+		if err := r.runReserved(ctx, source, state.BackupID); err != nil {
 			r.l.Error("async basebackup run failed",
 				slog.String("source", source),
 				slog.Any("err", err),
@@ -67,7 +70,9 @@ func (r *backupRunner) reserve(ctx context.Context, source string) (*BackupRunSt
 		return nil, err
 	}
 
-	if !r.state.Begin(source) {
+	// The ID is picked here so the status names the running backup before its
+	// files exist.
+	if !r.state.Begin(source, backup.NewID()) {
 		return nil, ErrBackupAlreadyRunning
 	}
 
@@ -75,7 +80,7 @@ func (r *backupRunner) reserve(ctx context.Context, source string) (*BackupRunSt
 	return &state, nil
 }
 
-func (r *backupRunner) runReserved(ctx context.Context, source string) (err error) {
+func (r *backupRunner) runReserved(ctx context.Context, source, backupID string) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("basebackup panicked: %v", rec)
@@ -97,6 +102,7 @@ func (r *backupRunner) runReserved(ctx context.Context, source string) (err erro
 
 	r.l.Info("starting basebackup",
 		slog.String("source", source),
+		slog.String("backup_id", backupID),
 	)
 
 	if err := r.retention.RunBeforeBackup(ctx); err != nil {
@@ -107,12 +113,13 @@ func (r *backupRunner) runReserved(ctx context.Context, source string) (err erro
 		return err
 	}
 
-	if err := r.basebackup.Create(ctx); err != nil {
+	if err := r.basebackup.Create(ctx, backupID); err != nil {
 		return fmt.Errorf("create basebackup: %w", err)
 	}
 
 	r.l.Info("basebackup completed",
 		slog.String("source", source),
+		slog.String("backup_id", backupID),
 	)
 
 	return nil

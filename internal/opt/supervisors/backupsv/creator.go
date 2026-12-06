@@ -7,7 +7,7 @@ import (
 )
 
 type BaseBackupCreator interface {
-	Create(ctx context.Context) error
+	Create(ctx context.Context, backupID string) error
 }
 
 type basebackupCreator struct {
@@ -16,7 +16,7 @@ type basebackupCreator struct {
 
 var _ BaseBackupCreator = &basebackupCreator{}
 
-func (c *basebackupCreator) Create(ctx context.Context) error {
+func (c *basebackupCreator) Create(ctx context.Context, backupID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -24,6 +24,7 @@ func (c *basebackupCreator) Create(ctx context.Context) error {
 	_, err := backup.CreateBaseBackup(ctx,
 		&backup.CreateBaseBackupOpts{
 			Directory: c.Directory,
+			ID:        backupID,
 		},
 	)
 	return err
