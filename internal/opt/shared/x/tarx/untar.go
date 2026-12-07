@@ -2,10 +2,12 @@ package tarx
 
 import (
 	"archive/tar"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func Untar(r io.Reader, dest string) error {
@@ -20,8 +22,10 @@ func Untar(r io.Reader, dest string) error {
 			return err
 		}
 
-		//nolint:gosec
-		target := filepath.ToSlash(filepath.Join(dest, hdr.Name))
+		target := filepath.Join(dest, hdr.Name) //nolint:gosec // checked against dest by filepath.Rel below
+		if rel, err := filepath.Rel(dest, target); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("tar entry %q escapes destination %q", hdr.Name, dest)
+		}
 		loggr.Debug("tar target", slog.String("path", target))
 
 		switch hdr.Typeflag {
