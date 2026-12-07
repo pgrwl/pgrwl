@@ -1,12 +1,19 @@
 package storecrypt
 
 import (
+	"io"
+	"os"
 	pathpkg "path"
 	"strings"
-
-	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
+
+func isSeekable(r io.Reader) (*os.File, bool) {
+	f, ok := r.(*os.File)
+	if !ok {
+		return nil, false
+	}
+	return f, true
+}
 
 func normalizeS3PartSize(partSize int64) int64 {
 	if partSize <= 0 {
@@ -19,16 +26,6 @@ func normalizeS3PartSize(partSize int64) int64 {
 		return MaxS3PartSize
 	}
 	return partSize
-}
-
-func normalizeConcurrency(c int) int {
-	if c <= 0 {
-		return DefaultS3Conc
-	}
-	if c > MaxS3Conc {
-		return MaxS3Conc
-	}
-	return c
 }
 
 func cleanS3Prefix(prefix string) string {
@@ -85,16 +82,6 @@ func (s *s3Storage) relativeKey(key string) string {
 	}
 
 	return key
-}
-
-// createUploader creates a new S3 uploader with the given part size and concurrency.
-func createUploader(client *s3.Client, partSize int64, concurrency int) *transfermanager.Client {
-	normalized := normalizeS3PartSize(partSize)
-	return transfermanager.New(client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = normalized
-		o.MultipartUploadThreshold = normalized
-		o.Concurrency = normalizeConcurrency(concurrency)
-	})
 }
 
 // chooseUploadPartSize returns a safe part size for a known or estimated object size.

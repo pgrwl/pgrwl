@@ -54,41 +54,6 @@ func TestNormalizeS3PartSize(t *testing.T) {
 	}
 }
 
-func TestNormalizeConcurrency(t *testing.T) {
-	tests := []struct {
-		name string
-		in   int
-		want int
-	}{
-		{
-			name: "zero uses default",
-			in:   0,
-			want: DefaultS3Conc,
-		},
-		{
-			name: "negative uses default",
-			in:   -1,
-			want: DefaultS3Conc,
-		},
-		{
-			name: "normal value is kept",
-			in:   8,
-			want: 8,
-		},
-		{
-			name: "above maximum is clamped",
-			in:   MaxS3Conc + 1,
-			want: MaxS3Conc,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, normalizeConcurrency(tt.in))
-		})
-	}
-}
-
 func TestCleanS3Prefix(t *testing.T) {
 	tests := []struct {
 		name   string
