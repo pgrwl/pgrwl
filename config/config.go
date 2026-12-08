@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -289,13 +290,23 @@ func RedactedCopy() Config {
 	return cp
 }
 
+// envPlaceholderRegex matches ${NAME} and $NAME.
+var envPlaceholderRegex = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)
+
+// expandEnvsWithPrefix replaces ${NAME} and $NAME with the value of the
+// environment variable when NAME has the given prefix. Everything else is left
+// exactly as written, so a literal "$" in a value such as a password is kept.
 func expandEnvsWithPrefix(input, prefix string) string {
-	return os.Expand(input, func(key string) string {
-		if strings.HasPrefix(key, prefix) {
-			return os.Getenv(key)
+	return envPlaceholderRegex.ReplaceAllStringFunc(input, func(match string) string {
+		m := envPlaceholderRegex.FindStringSubmatch(match)
+		name := m[1]
+		if name == "" {
+			name = m[2]
 		}
-		// Leave unexpanded
-		return "${" + key + "}"
+		if strings.HasPrefix(name, prefix) {
+			return os.Getenv(name)
+		}
+		return match
 	})
 }
 

@@ -72,6 +72,18 @@ func TestExpandEnvsWithPrefix(t *testing.T) {
 			expected: "static string",
 		},
 		{
+			name:     "literal dollar in a value is kept",
+			input:    "password=pa$word, other=p@$ss!, double=a$$b, digit=a$1b, end=abc$",
+			prefix:   "PGRWL_",
+			expected: "password=pa$word, other=p@$ss!, double=a$$b, digit=a$1b, end=abc$",
+		},
+		{
+			name:     "unbraced matching var expands, other unbraced is kept",
+			input:    "a=$PGRWL_FOO, b=$OTHER_BAZ",
+			prefix:   "PGRWL_",
+			expected: "a=foo-val, b=$OTHER_BAZ",
+		},
+		{
 			name:     "empty prefix allows all expansions",
 			input:    "x=${PGRWL_FOO}, y=${OTHER_BAZ}",
 			prefix:   "",
